@@ -19,7 +19,10 @@ import { PrismaClient, Prisma } from "@prisma/client";
 import {
   CanonicalPaymentEvent,
   CanonicalPaymentEventSchema,
+  FailureAnalysisResult,
   PaymentPipelineResult,
+  RecoveryAssessmentResult,
+  RecoveryRecommendationResult,
 } from "@recoverai/contracts";
 import { prisma as defaultPrisma } from "../lib/prisma.js";
 import { FailureAnalysisService } from "./failure-analysis.service.js";
@@ -63,6 +66,12 @@ export class PaymentPipelineService {
     if (existing) {
       // Check if this is a legitimate state transition (e.g. FAILED -> COMPLETED or PENDING -> COMPLETED)
       if (existing.status !== event.status) {
+        const failureArtifacts =
+          event.status === "FAILED" && !existing.failure
+            ? await this.analyzeFailedEvent(event)
+            : null;
+        const transitionFailure = failureArtifacts?.failureAnalysis ?? null;
+
         const updated = await this.db.$transaction(async (tx) => {
           const updPayment = await tx.paymentEvent.update({
             where: { id: existing.id },
@@ -70,6 +79,18 @@ export class PaymentPipelineService {
               status: event.status,
               eventType: event.eventType,
               updatedAt: new Date(),
+              ...(transitionFailure
+                ? {
+                    failureCode:
+                      transitionFailure.originalFailureCode || event.failureCode || null,
+                    failureMessage:
+                      transitionFailure.originalFailureMessage || event.failureMessage || null,
+                    metadata: {
+                      ...((existing.metadata as Record<string, unknown> | null) ?? {}),
+                      ...(event.metadata ?? {}),
+                    } as Prisma.InputJsonValue,
+                  }
+                : {}),
             },
           });
 
@@ -97,8 +118,28 @@ export class PaymentPipelineService {
                   btStatus = bt.status;
                   btAttribution = bt.recoveryAttribution;
                 }
+              } else if (event.status === "FAILED") {
+                const isResolved = bt.status === "SUCCESSFUL" || bt.status === "RECOVERED";
+                const btAfter = isResolved
+                  ? bt
+                  : await tx.businessTransaction.update({
+                      where: { id: bt.id },
+                      data: { status: "FAILED" },
+                    });
+                btStatus = btAfter.status;
+                btAttribution = btAfter.recoveryAttribution;
               }
             }
+          }
+
+          if (failureArtifacts && transitionFailure) {
+            await this.persistFailureArtifacts(
+              tx,
+              updPayment.id,
+              event,
+              failureArtifacts,
+              btStatus === "SUCCESSFUL" || btStatus === "RECOVERED"
+            );
           }
 
           return { updPayment, btStatus, btAttribution };
@@ -127,6 +168,14 @@ export class PaymentPipelineService {
           currency: updated.updPayment.currency,
           paymentStatus: updated.updPayment.status,
           message: `Payment status transitioned from ${existing.status} to ${event.status}.`,
+          failureAnalysis: transitionFailure
+            ? {
+                category: transitionFailure.category,
+                reason: transitionFailure.reason,
+                classification: transitionFailure.classification,
+                isTemporary: transitionFailure.isTemporary,
+              }
+            : undefined,
         };
       }
 
@@ -192,27 +241,9 @@ export class PaymentPipelineService {
 
     // 4. Automatic Failure Analysis, Recovery Intelligence & Recommendation (for failed payments)
     const isFailed = event.status === "FAILED";
-    const failureAnalysis = isFailed
-      ? this.failureAnalysisService.analyzeFailure(event)
-      : null;
-
-    const recoveryAssessment =
-      isFailed && failureAnalysis
-        ? this.recoveryIntelligenceService.assessRecovery(
-            event,
-            failureAnalysis
-          )
-        : null;
-
-    // Phase 7: Generate recommendation (async; uses ML service with timeout fallback)
-    const recommendation =
-      isFailed && failureAnalysis && recoveryAssessment
-        ? await this.recoveryRecommendationService.recommend(
-            event,
-            failureAnalysis,
-            recoveryAssessment
-          )
-        : null;
+    const { failureAnalysis, recoveryAssessment, recommendation } = isFailed
+      ? await this.analyzeFailedEvent(event)
+      : { failureAnalysis: null, recoveryAssessment: null, recommendation: null };
 
     // 5. Persist Payment Event, BusinessTransaction, PaymentFailure, and RecoveryAssessment in a Transaction
     try {
@@ -317,7 +348,7 @@ export class PaymentPipelineService {
               ? failureAnalysis.originalFailureCode || event.failureCode || null
               : event.failureCode || null,
             failureMessage: failureAnalysis
-              ? failureAnalysis.reason
+              ? failureAnalysis.originalFailureMessage || event.failureMessage || null
               : event.failureMessage || null,
             eventTimestamp: new Date(event.eventTimestamp),
             metadata: event.metadata
@@ -326,57 +357,20 @@ export class PaymentPipelineService {
           },
         });
 
-        // Persist normalized PaymentFailure record when payment is failed
-        if (failureAnalysis) {
-          await tx.paymentFailure.create({
-            data: {
-              paymentEventId: paymentRecord.id,
-              category: failureAnalysis.category,
-              failureCode:
-                failureAnalysis.originalFailureCode || event.failureCode || null,
-              failureMessage: failureAnalysis.reason,
-              failedAt: new Date(event.eventTimestamp),
-            },
-          });
-        }
-
-        // Only persist assessment and recommendation if transaction is not already resolved
         const isTxResolved =
           businessTransaction.status === "SUCCESSFUL" ||
           businessTransaction.status === "RECOVERED";
 
-        let createdAssessment = null;
-        let createdRecommendation = null;
-
-        if (recoveryAssessment && !isTxResolved) {
-          createdAssessment = await tx.recoveryAssessment.create({
-            data: {
-              paymentEventId: paymentRecord.id,
-              worthiness: recoveryAssessment.worthiness,
-              estimatedRecoverableAmount:
-                recoveryAssessment.estimatedRecoverableAmount > 0
-                  ? new Prisma.Decimal(
-                      recoveryAssessment.estimatedRecoverableAmount
-                    )
-                  : null,
-              confidence: recoveryAssessment.confidence,
-              reasoning: recoveryAssessment.reasoning,
-              assessedAt: new Date(recoveryAssessment.assessedAt),
-            },
-          });
-        }
-
-        if (recommendation && !isTxResolved) {
-          createdRecommendation = await tx.recoveryRecommendation.create({
-            data: {
-              paymentEventId: paymentRecord.id,
-              action: recommendation.action,
-              status: recommendation.status as import("@prisma/client").RecommendationStatus,
-              reason: recommendation.reason,
-              confidence: recommendation.confidence,
-            },
-          });
-        }
+        const { assessment: createdAssessment, recommendation: createdRecommendation } =
+          failureAnalysis
+            ? await this.persistFailureArtifacts(
+                tx,
+                paymentRecord.id,
+                event,
+                { failureAnalysis, recoveryAssessment, recommendation },
+                isTxResolved
+              )
+            : { assessment: null, recommendation: null };
 
         return {
           payment: paymentRecord,
@@ -515,5 +509,84 @@ export class PaymentPipelineService {
 
       throw err;
     }
+  }
+
+  private async analyzeFailedEvent(event: CanonicalPaymentEvent): Promise<{
+    failureAnalysis: FailureAnalysisResult;
+    recoveryAssessment: RecoveryAssessmentResult;
+    recommendation: RecoveryRecommendationResult;
+  }> {
+    const failureAnalysis = this.failureAnalysisService.analyzeFailure(event);
+    const recoveryAssessment = this.recoveryIntelligenceService.assessRecovery(
+      event,
+      failureAnalysis
+    );
+    const recommendation = await this.recoveryRecommendationService.recommend(
+      event,
+      failureAnalysis,
+      recoveryAssessment
+    );
+    return { failureAnalysis, recoveryAssessment, recommendation };
+  }
+
+  private async persistFailureArtifacts(
+    tx: Prisma.TransactionClient,
+    paymentEventId: string,
+    event: CanonicalPaymentEvent,
+    artifacts: {
+      failureAnalysis: FailureAnalysisResult;
+      recoveryAssessment: RecoveryAssessmentResult | null;
+      recommendation: RecoveryRecommendationResult | null;
+    },
+    isTxResolved: boolean
+  ) {
+    const { failureAnalysis, recoveryAssessment, recommendation } = artifacts;
+
+    await tx.paymentFailure.create({
+      data: {
+        paymentEventId,
+        category: failureAnalysis.category,
+        failureCode: failureAnalysis.originalFailureCode || event.failureCode || null,
+        failureMessage: failureAnalysis.originalFailureMessage || event.failureMessage || null,
+        explanation: failureAnalysis.reason,
+        failureSource: failureAnalysis.failureSource ?? null,
+        failureStep: failureAnalysis.failureStep ?? null,
+        failedAt: new Date(event.eventTimestamp),
+      },
+    });
+
+    if (isTxResolved) {
+      return { assessment: null, recommendation: null };
+    }
+
+    const assessment = recoveryAssessment
+      ? await tx.recoveryAssessment.create({
+          data: {
+            paymentEventId,
+            worthiness: recoveryAssessment.worthiness,
+            estimatedRecoverableAmount:
+              recoveryAssessment.estimatedRecoverableAmount > 0
+                ? new Prisma.Decimal(recoveryAssessment.estimatedRecoverableAmount)
+                : null,
+            confidence: recoveryAssessment.confidence,
+            reasoning: recoveryAssessment.reasoning,
+            assessedAt: new Date(recoveryAssessment.assessedAt),
+          },
+        })
+      : null;
+
+    const createdRecommendation = recommendation
+      ? await tx.recoveryRecommendation.create({
+          data: {
+            paymentEventId,
+            action: recommendation.action,
+            status: recommendation.status as import("@prisma/client").RecommendationStatus,
+            reason: recommendation.reason,
+            confidence: recommendation.confidence,
+          },
+        })
+      : null;
+
+    return { assessment, recommendation: createdRecommendation };
   }
 }

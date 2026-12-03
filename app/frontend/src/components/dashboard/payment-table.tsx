@@ -308,12 +308,12 @@ export function PaymentTable({
                           </span>
                         )}
                       </div>
-                      {item.failure?.failureMessage || item.failure?.failureCode ? (
+                      {item.failure?.failureMessage || item.failure?.failureCode || item.failure?.explanation ? (
                         <div
                           className="text-[11px] text-muted-foreground truncate max-w-[240px] mt-0.5"
-                          title={item.failure.failureMessage || item.failure.failureCode || ""}
+                          title={item.failure.failureMessage || item.failure.explanation || item.failure.failureCode || ""}
                         >
-                          {item.failure.failureMessage || item.failure.failureCode}
+                          {item.failure.failureMessage || item.failure.failureCode || item.failure.explanation}
                         </div>
                       ) : (
                         <span className="text-muted-foreground text-[11px]">—</span>

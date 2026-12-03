@@ -248,6 +248,8 @@ export const FailureAnalysisResultSchema = z.object({
   isTemporary: z.boolean().nullable(),
   originalFailureCode: z.string().nullable(),
   originalFailureMessage: z.string().nullable(),
+  failureSource: z.string().nullable().optional(),
+  failureStep: z.string().nullable().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -650,6 +652,9 @@ export const PaymentLifecycleItemSchema = z.object({
       category: FailureCategoryEnum,
       failureCode: z.string().nullable(),
       failureMessage: z.string().nullable(),
+      explanation: z.string().nullable(),
+      failureSource: z.string().nullable(),
+      failureStep: z.string().nullable(),
       failedAt: z.string(),
     })
     .nullable(),

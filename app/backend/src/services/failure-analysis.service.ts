@@ -215,6 +215,8 @@ export class FailureAnalysisService {
       isTemporary,
       originalFailureCode: rawCode,
       originalFailureMessage: rawMessage,
+      failureSource: evidence.source,
+      failureStep: evidence.step,
       metadata: {
         analyzedAt: new Date().toISOString(),
         ruleEngine: "deterministic-v1",

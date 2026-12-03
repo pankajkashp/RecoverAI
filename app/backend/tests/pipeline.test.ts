@@ -105,6 +105,88 @@ describe("Phase 3 — PaymentPipelineService", () => {
     expect(count).toBe(1);
   });
 
+  it("keeps the raw provider failure message separate from the analysis explanation", async () => {
+    const result = await pipelineService.processEvent({
+      externalPaymentId: `pay_pipeline_test_raw_${Date.now()}`,
+      providerId: "provider_demo_sandbox",
+      amount: 1200.0,
+      currency: "INR",
+      status: "FAILED",
+      paymentMethod: "CARD",
+      eventType: "PAYMENT_FAILED",
+      failureCode: "card_declined",
+      failureMessage: "Your card was declined by the issuing bank.",
+      eventTimestamp: new Date(),
+      metadata: {
+        razorpayError: {
+          code: "BAD_REQUEST_ERROR",
+          description: "Your card was declined by the issuing bank.",
+          source: "bank",
+          step: "payment_authorization",
+          reason: "card_declined",
+        },
+      },
+    } satisfies CanonicalPaymentEvent);
+
+    const saved = await prisma.paymentEvent.findUnique({
+      where: { id: result.paymentEventId },
+      include: { failure: true },
+    });
+
+    expect(saved?.failureMessage).toBe("Your card was declined by the issuing bank.");
+    expect(saved?.failure?.failureMessage).toBe("Your card was declined by the issuing bank.");
+    expect(saved?.failure?.explanation).toBeTruthy();
+    expect(saved?.failure?.explanation).not.toBe(saved?.failure?.failureMessage);
+    expect(saved?.failure?.failureSource).toBe("bank");
+    expect(saved?.failure?.failureStep).toBe("payment_authorization");
+  });
+
+  it("analyzes the failure when an existing PENDING payment transitions to FAILED", async () => {
+    const externalPaymentId = `pay_pipeline_test_transition_${Date.now()}`;
+    const base = {
+      externalPaymentId,
+      providerId: "provider_demo_sandbox",
+      amount: 999.0,
+      currency: "INR",
+      paymentMethod: "UPI" as const,
+      eventTimestamp: new Date(),
+    };
+
+    await pipelineService.processEvent({
+      ...base,
+      status: "PENDING",
+      eventType: "PAYMENT_CREATED",
+    } satisfies CanonicalPaymentEvent);
+
+    const result = await pipelineService.processEvent({
+      ...base,
+      status: "FAILED",
+      eventType: "PAYMENT_FAILED",
+      failureCode: "NETWORK_TIMEOUT",
+      failureMessage: "Gateway timed out while contacting the bank",
+    } satisfies CanonicalPaymentEvent);
+
+    expect(result.paymentStatus).toBe("FAILED");
+    expect(result.failureAnalysis).toBeDefined();
+
+    const saved = await prisma.paymentEvent.findUnique({
+      where: { id: result.paymentEventId },
+      include: {
+        failure: true,
+        assessment: true,
+        recommendation: true,
+        businessTransaction: true,
+      },
+    });
+
+    expect(saved?.failureCode).toBe("NETWORK_TIMEOUT");
+    expect(saved?.failure?.failureMessage).toBe("Gateway timed out while contacting the bank");
+    expect(saved?.failure?.explanation).toBeTruthy();
+    expect(saved?.assessment).not.toBeNull();
+    expect(saved?.recommendation).not.toBeNull();
+    expect(saved?.businessTransaction?.status).toBe("FAILED");
+  });
+
   it("rejects payment event when provider does not exist", async () => {
     const invalidProviderEvent: CanonicalPaymentEvent = {
       externalPaymentId: `pay_invalid_prov_${Date.now()}`,

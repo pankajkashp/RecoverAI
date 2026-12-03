@@ -203,7 +203,8 @@ describe("Phase 4 — Automatic Failure Analysis Service", () => {
       expect(savedFailure).not.toBeNull();
       expect(savedFailure?.category).toBe("INSUFFICIENT_FUNDS");
       expect(savedFailure?.failureCode).toBe("LOW_BALANCE");
-      expect(savedFailure?.failureMessage).toContain("sufficient funds");
+      expect(savedFailure?.failureMessage).toBe("Not enough funds in customer wallet");
+      expect(savedFailure?.explanation).toContain("sufficient funds");
     });
 
     it("does NOT create PaymentFailure for a successful payment", async () => {

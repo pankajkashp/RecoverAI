@@ -278,15 +278,50 @@ export function PaymentDetailModal({
                         </span>
                       </div>
                     )}
+                    {payment.failure.failureSource && (
+                      <div>
+                        <span className="text-muted-foreground text-[10px] uppercase font-semibold block">
+                          Source
+                        </span>
+                        <span className="font-mono text-foreground">
+                          {payment.failure.failureSource}
+                        </span>
+                      </div>
+                    )}
+                    {payment.failure.failureStep && (
+                      <div>
+                        <span className="text-muted-foreground text-[10px] uppercase font-semibold block">
+                          Step
+                        </span>
+                        <span className="font-mono text-foreground">
+                          {payment.failure.failureStep}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
-                  {payment.failure.failureMessage && (
-                    <div className="rounded-md border border-border/70 bg-muted/30 p-2.5">
-                      <span className="text-[10px] font-semibold uppercase text-muted-foreground block mb-0.5">
-                        Provider Failure Explanation
-                      </span>
+                  <div className="rounded-md border border-border/70 bg-muted/30 p-2.5">
+                    <span className="text-[10px] font-semibold uppercase text-muted-foreground block mb-0.5">
+                      Provider Message
+                    </span>
+                    {payment.failure.failureMessage ? (
                       <p className="text-foreground/90 font-mono text-[11px] leading-relaxed">
                         &ldquo;{payment.failure.failureMessage}&rdquo;
+                      </p>
+                    ) : (
+                      <p className="text-muted-foreground text-[11px] italic">
+                        Provider did not send a failure description.
+                      </p>
+                    )}
+                  </div>
+
+                  {payment.failure.explanation && (
+                    <div className="rounded-md border border-border/70 p-2.5">
+                      <span className="text-[10px] font-semibold uppercase text-muted-foreground block mb-0.5">
+                        RecoverAI Analysis
+                      </span>
+                      <p className="text-foreground/90 text-[11px] leading-relaxed">
+                        {payment.failure.explanation}
                       </p>
                     </div>
                   )}

@@ -111,6 +111,9 @@ describe("Phase 9 — Frontend Dashboard", () => {
               category: "INSUFFICIENT_FUNDS",
               failureCode: "INSUFFICIENT_FUNDS",
               failureMessage: "Declined due to balance",
+              explanation: null,
+              failureSource: null,
+              failureStep: null,
               failedAt: "2026-08-25T10:00:00.000Z",
             },
             assessment: {
@@ -339,6 +342,9 @@ describe("Phase 9 — Frontend Dashboard", () => {
         category: "INSUFFICIENT_FUNDS" as const,
         failureCode: "INSUFFICIENT_FUNDS",
         failureMessage: "Card balance low",
+        explanation: "Insufficient funds explanation",
+        failureSource: "bank",
+        failureStep: "payment_authorization",
         failedAt: "2026-08-25T10:00:00.000Z",
       },
       assessment: {
